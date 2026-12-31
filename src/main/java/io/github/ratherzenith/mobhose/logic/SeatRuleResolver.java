@@ -7,6 +7,7 @@ import com.simibubi.create.content.contraptions.actors.seat.SeatEntity;
 
 import io.github.ratherzenith.mobhose.config.MobHoseConfig;
 
+import net.minecraft.ChatFormatting;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.entity.Entity;
@@ -48,14 +49,15 @@ public final class SeatRuleResolver {
     }
 
     /**
-     * Matches the vanilla easter egg: a name tag reading "Dinnerbone" or "Grumm" flips the model.
-     * Both names are accepted regardless of case.
+     * Matches the vanilla easter egg: only a name tag reading exactly "Dinnerbone" or "Grumm"
+     * (capital first letter; formatting codes stripped like vanilla) flips the model.
+     * Lower-case variants such as "dinnerbone" or "grumm" do not count.
      */
     public static boolean isDinnerbone(Entity entity) {
         Component name = entity.getName();
         if (name == null)
             return false;
-        String plain = name.getString();
-        return plain.equalsIgnoreCase("dinnerbone") || plain.equalsIgnoreCase("grumm");
+        String plain = ChatFormatting.stripFormatting(name.getString());
+        return "Dinnerbone".equals(plain) || "Grumm".equals(plain);
     }
 }
