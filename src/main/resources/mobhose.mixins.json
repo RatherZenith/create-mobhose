@@ -9,7 +9,10 @@
         "FluidManipulationBehaviourMixin",
         "HosePulleyBlockEntityMixin"
     ],
-    "client": [],
+    "client": [
+        "LivingEntityRendererAccessor",
+        "RecipeGuiLogicMixin"
+    ],
     "injectors": {
         "defaultRequire": 1
     }

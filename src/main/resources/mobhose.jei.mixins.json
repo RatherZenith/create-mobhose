@@ -1,0 +1,16 @@
+{
+    "required": false,
+    "minVersion": "0.8",
+    "package": "io.github.ratherzenith.mobhose.mixin.jei",
+    "compatibilityLevel": "JAVA_17",
+    "refmap": "mobhose.refmap.json",
+    "plugin": "io.github.ratherzenith.mobhose.mixin.jei.JeiMixinPlugin",
+    "mixins": [],
+    "client": [
+        "RecipeGuiLayoutsMixin1549",
+        "RecipeGuiLayoutsMixin1575"
+    ],
+    "injectors": {
+        "defaultRequire": 0
+    }
+}

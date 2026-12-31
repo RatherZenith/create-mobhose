@@ -41,6 +41,7 @@ import net.minecraft.core.Direction;
 import net.minecraft.network.chat.Component;
 import net.minecraft.util.Mth;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.item.DyeColor;
 import net.minecraft.world.item.Item;
@@ -60,19 +61,23 @@ import net.minecraft.world.level.block.state.properties.BlockStateProperties;
  * like in world; when the rule requires it, the preview mob is named "Dinnerbone" and therefore
  * flipped upside down by the vanilla renderer. Its gaze follows the mouse pointer.
  *
- * <p>The page height is different for every recipe (it depends on the mob's height), so this class
- * implements {@link IRecipeCategory} directly instead of using {@code AbstractRecipeCategory}.
+ * <p>The scene is anchored at the hose pulley: the pulley always stays at the same spot at the
+ * top of the page and everything else grows downwards from it. The page is sized around the
+ * <em>rendered</em> model bounds of the mob (which can be much larger than its hitbox, e.g. a
+ * Ghast's tentacles). JEI is made (via the optional JEI mixins) to show exactly one recipe per
+ * page and to pin every page to the top of its recipe area, so the top of the recipe area stays
+ * at a constant distance from the top of the JEI window no matter how tall the scene is.
  */
 public class MobExtractionCategory implements IRecipeCategory<MobExtractionRecipe> {
 
     public static final RecipeType<MobExtractionRecipe> RECIPE_TYPE =
         RecipeType.create(MobHose.MOD_ID, "mobhose", MobExtractionRecipe.class);
 
-    private static final int WIDTH = 96;
+    private static final int MIN_WIDTH = 96;
     /** Height reported before any recipe layout has been requested. */
     private static final int DEFAULT_HEIGHT = 84;
 
-    /** Screen position of the scene origin (bottom of the hose pulley block). */
+    /** Screen position of the scene origin (top of the hose pulley block), anchored top-left. */
     private static final float SCENE_X = 22.0f;
     private static final float SCENE_Y = 29.5f;
     /** Pixels per block. */
@@ -84,8 +89,13 @@ public class MobExtractionCategory implements IRecipeCategory<MobExtractionRecip
     /** First hose block below the pulley in GuiGameElement's flipped space (positive Y is DOWN). */
     private static final int HOSE_START_Y = 1;
     private static final float BOTTOM_MARGIN = 6.0f;
+    private static final float LEFT_MARGIN = 4.0f;
+    private static final float RIGHT_MARGIN = 4.0f;
+    /** Extra horizontal room around the mob's rendered model, in blocks. */
+    private static final float MOB_PADDING = 0.05f;
 
-    private static final int FLUID_SLOT_X = 70;
+    /** Fluid slot position relative to the scene origin (pulley top-left). */
+    private static final int FLUID_SLOT_OFFSET_X = 48;
     private static final int FLUID_SLOT_Y = 10;
 
     /**
@@ -115,15 +125,24 @@ public class MobExtractionCategory implements IRecipeCategory<MobExtractionRecip
     /**
      * Size of the recipe layout for the recipe passed to {@link #setRecipe} last. JEI asks for the
      * category size right after setRecipe when it builds a recipe layout, so every recipe gets a
-     * page tall enough for its own mob. Each built layout keeps its own copy of the size.
+     * page sized for its own scene. Each built layout keeps its own copy of the size.
      */
-    private volatile int layoutWidth = WIDTH;
+    private volatile int layoutWidth = MIN_WIDTH;
     private volatile int layoutHeight = DEFAULT_HEIGHT;
+
+    /**
+     * Geometry of a single recipe page: horizontal shift of the scene origin (to make room for
+     * mobs whose model reaches left of the pulley), fluid slot position, minimum page width and
+     * the natural page height of the scene (anchored at the pulley top).
+     */
+    private record SceneGeometry(int sceneX, int fluidX, int minWidth, int naturalHeight) {}
 
     @Nullable
     private ClientLevel cachedLevel;
     private final Map<MobExtractionRecipe, Entity> entityCache = new HashMap<>();
     private final Set<MobExtractionRecipe> failedEntities = new HashSet<>();
+    private final Map<EntityType<?>, EntityVisualBounds> boundsCache = new HashMap<>();
+    private final Map<MobExtractionRecipe, SceneGeometry> geometryCache = new HashMap<>();
 
     public MobExtractionCategory(IGuiHelper guiHelper) {
         this.title = Component.translatable("mobhose.recipe.mob_extraction");
@@ -160,26 +179,86 @@ public class MobExtractionCategory implements IRecipeCategory<MobExtractionRecip
         return Mth.ceil(entityHeight + 0.5f) + 1;
     }
 
-    /**
-     * Page height for a mob standing at {@code seatDistance} blocks below the pulley. The pulley
-     * stays at a fixed spot near the top; only the lower part of the scene grows with the mob.
-     */
-    private static int layoutHeight(int seatDistance) {
-        // Lowest screen point of the scene: bottom of the seat block, with the front corner (x=0, z=1)
-        // of the block footprint giving the maximum projected Z term.
-        double seatBottomY = COS_SCENE_X * seatDistance - SIN_SCENE_X * COS_SCENE_Y;
-        return Mth.ceil(SCENE_Y + SCENE_SCALE * seatBottomY + BOTTOM_MARGIN);
+    /** Projected screen coordinates (relative to the scene origin) of a point in flipped block space. */
+    private static double projectX(double x, double z) {
+        return SCENE_SCALE * (COS_SCENE_Y * x + SIN_SCENE_Y * z);
+    }
+
+    private static double projectY(double x, double y, double z) {
+        double z1 = -SIN_SCENE_Y * x + COS_SCENE_Y * z;
+        return SCENE_SCALE * (COS_SCENE_X * y - SIN_SCENE_X * z1);
+    }
+
+    private SceneGeometry geometry(MobExtractionRecipe recipe) {
+        return geometryCache.computeIfAbsent(recipe, r -> computeGeometry(r, Minecraft.getInstance().level));
+    }
+
+    private SceneGeometry computeGeometry(MobExtractionRecipe recipe, @Nullable ClientLevel level) {
+        EntityType<?> type = recipe.entityType();
+        int seatDistance = seatDistance(type.getHeight());
+        double seatTop = seatDistance - 0.5;
+
+        EntityVisualBounds bounds = boundsCache.computeIfAbsent(type, t -> EntityVisualBounds.of(t, level));
+        // Vertical extent of the rendered mob in scene space (positive Y is down from the pulley).
+        // A "Dinnerbone" mob is turned upside down by vanilla around the point
+        // (height + 0.1) above its feet (see LivingEntityRenderer#setupRotations), which mirrors
+        // the model's local Y axis around that point.
+        double mobLowY;
+        double mobHighY;
+        if (recipe.dinnerbone()) {
+            double flip = type.getHeight() + 0.1;
+            mobLowY = seatTop - (flip - bounds.minY);
+            mobHighY = seatTop - (flip - bounds.maxY);
+        } else {
+            mobLowY = seatTop - bounds.maxY;
+            mobHighY = seatTop - bounds.minY;
+        }
+        if (mobLowY > mobHighY) {
+            double swap = mobLowY;
+            mobLowY = mobHighY;
+            mobHighY = swap;
+        }
+
+        // Horizontal footprint of the mob. The preview turns towards the mouse, so use the largest
+        // model extent on both axes to stay valid for any yaw.
+        double reach = Math.max(Math.max(Math.abs(bounds.minX), Math.abs(bounds.maxX)),
+            Math.max(Math.abs(bounds.minZ), Math.abs(bounds.maxZ))) + MOB_PADDING;
+        double mobMinX = projectX(0.5 - reach, 0.5 - reach);
+        double mobMaxX = projectX(0.5 + reach, 0.5 + reach);
+        double mobMinY = projectY(0.5 + reach, mobLowY, 0.5 - reach);
+        double mobMaxY = projectY(0.5 - reach, mobHighY, 0.5 + reach);
+
+        // Fixed scene elements (pulley, hose, seat) roughly fill the unit footprint at the origin
+        // and the seat column at seatDistance.
+        double fixedMaxX = projectX(1.0, 1.0);
+        double fixedTopY = projectY(1.0, 0.0, 0.0);
+        double fixedSeatBottomY = projectY(0.0, seatDistance, 1.0);
+
+        double minX = Math.min(0.0, mobMinX);
+        double maxX = Math.max(fixedMaxX, mobMaxX);
+        double minY = Math.min(fixedTopY, mobMinY);
+        double maxY = Math.max(fixedSeatBottomY, mobMaxY);
+
+        // Keep the pulley anchored at SCENE_X, shifting the whole scene right if the mob reaches
+        // past the left page margin, so the content is never clipped at the left edge.
+        int shift = (int) Math.max(0.0, Math.ceil(LEFT_MARGIN - (SCENE_X + minX)));
+        int sceneX = (int) SCENE_X + shift;
+        int fluidX = sceneX + FLUID_SLOT_OFFSET_X;
+        int naturalHeight = Mth.ceil(SCENE_Y + maxY + BOTTOM_MARGIN);
+        int minWidth = Math.max(MIN_WIDTH,
+            Mth.ceil(Math.max(sceneX + maxX, fluidX + 16.0) + RIGHT_MARGIN));
+        return new SceneGeometry(sceneX, fluidX, minWidth, naturalHeight);
     }
 
     @Override
     public void setRecipe(IRecipeLayoutBuilder builder, MobExtractionRecipe recipe, IFocusGroup focuses) {
-        int seatDistance = seatDistance(recipe.entityType().getHeight());
-        this.layoutWidth = WIDTH;
-        this.layoutHeight = layoutHeight(seatDistance);
+        SceneGeometry geometry = geometry(recipe);
+        this.layoutWidth = geometry.minWidth();
+        this.layoutHeight = geometry.naturalHeight();
 
         // The fluid is the recipe output; regular 16x16 fluid slot rendered by JEI's fluid renderer,
         // with no slot background box.
-        builder.addOutputSlot(FLUID_SLOT_X, FLUID_SLOT_Y)
+        builder.addOutputSlot(geometry.fluidX(), FLUID_SLOT_Y)
             .setFluidRenderer(1000, false, 16, 16)
             .addFluidStack(recipe.fluid(), 1000);
 
@@ -196,10 +275,11 @@ public class MobExtractionCategory implements IRecipeCategory<MobExtractionRecip
     public void draw(MobExtractionRecipe recipe, IRecipeSlotsView recipeSlotsView, GuiGraphics guiGraphics,
                      double mouseX, double mouseY) {
         int seatDistance = seatDistance(recipe.entityType().getHeight());
+        int sceneX = geometry(recipe).sceneX();
 
         PoseStack poseStack = guiGraphics.pose();
         poseStack.pushPose();
-        poseStack.translate(SCENE_X, SCENE_Y, 100.0);
+        poseStack.translate(sceneX, SCENE_Y, 100.0);
         poseStack.mulPose(Axis.XP.rotationDegrees(SCENE_ROT_X));
         poseStack.mulPose(Axis.YP.rotationDegrees(SCENE_ROT_Y));
 
@@ -239,12 +319,12 @@ public class MobExtractionCategory implements IRecipeCategory<MobExtractionRecip
             .scale(SCENE_SCALE)
             .render(guiGraphics);
 
-        renderMob(recipe, guiGraphics, poseStack, seatDistance, mouseX, mouseY);
+        renderMob(recipe, guiGraphics, poseStack, seatDistance, sceneX, mouseX, mouseY);
         poseStack.popPose();
     }
 
     private void renderMob(MobExtractionRecipe recipe, GuiGraphics guiGraphics, PoseStack poseStack,
-                           int seatDistance, double mouseX, double mouseY) {
+                           int seatDistance, int sceneX, double mouseX, double mouseY) {
         Minecraft minecraft = Minecraft.getInstance();
         ClientLevel level = minecraft.level;
         if (level == null)
@@ -254,7 +334,7 @@ public class MobExtractionCategory implements IRecipeCategory<MobExtractionRecip
         if (entity == null)
             return;
 
-        applyMouseLook(entity, recipe, seatDistance, mouseX, mouseY);
+        applyMouseLook(entity, recipe, seatDistance, sceneX, mouseX, mouseY);
 
         poseStack.pushPose();
         poseStack.scale(SCENE_SCALE, SCENE_SCALE, SCENE_SCALE);
@@ -280,10 +360,10 @@ public class MobExtractionCategory implements IRecipeCategory<MobExtractionRecip
      * converted from recipe GUI space back through the isometric scene rotation into entity-local
      * (Y up) space; yaw and pitch then come straight from the resulting direction vector.
      */
-    private static void applyMouseLook(Entity entity, MobExtractionRecipe recipe, int seatDistance,
+    private static void applyMouseLook(Entity entity, MobExtractionRecipe recipe, int seatDistance, int sceneX,
                                        double mouseX, double mouseY) {
         float headHeight = Math.max(0.2f, entity.getBbHeight() * 0.85f);
-        double[] head = projectLocal(0.5, seatDistance - 0.5f - headHeight, 0.5);
+        double[] head = projectLocal(sceneX, 0.5, seatDistance - 0.5f - headHeight, 0.5);
         double dx = mouseX - head[0];
         double dy = mouseY - head[1];
 
@@ -333,11 +413,8 @@ public class MobExtractionCategory implements IRecipeCategory<MobExtractionRecip
      * Projects a point given in the scene's flipped local block space (relative to the pulley
      * origin, positive Y is down) into recipe GUI coordinates.
      */
-    private static double[] projectLocal(double x, double y, double z) {
-        double x1 = COS_SCENE_Y * x + SIN_SCENE_Y * z;
-        double z1 = -SIN_SCENE_Y * x + COS_SCENE_Y * z;
-        double y2 = COS_SCENE_X * y - SIN_SCENE_X * z1;
-        return new double[] {SCENE_X + SCENE_SCALE * x1, SCENE_Y + SCENE_SCALE * y2};
+    private static double[] projectLocal(int sceneX, double x, double y, double z) {
+        return new double[] {sceneX + projectX(x, z), SCENE_Y + projectY(x, y, z)};
     }
 
     @Nullable
