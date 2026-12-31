@@ -4,10 +4,12 @@ license="MIT"
 
 [[mods]]
 modId="mobhose"
-version="0.2.0"
+version="0.2.1"
 displayName="Mob Hose"
 authors="ZR4U"
 displayTest="IGNORE_ALL_VERSION"
+logoFile="logo.png"
+description='''A cursed Create addon. Allows hose pulley to extract specific fluid infinitly from a mob on a seat.'''
 
 [[dependencies.mobhose]]
     modId="forge"
