@@ -3,8 +3,10 @@ package io.github.ratherzenith.mobhose;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import io.github.ratherzenith.mobhose.command.MobHoseCommands;
 import io.github.ratherzenith.mobhose.config.MobHoseConfig;
 
+import net.minecraftforge.common.MinecraftForge;
 import net.minecraftforge.eventbus.api.IEventBus;
 import net.minecraftforge.fml.common.Mod;
 import net.minecraftforge.fml.event.lifecycle.FMLCommonSetupEvent;
@@ -25,6 +27,7 @@ public class MobHose {
     public MobHose() {
         IEventBus modBus = FMLJavaModLoadingContext.get().getModEventBus();
         modBus.addListener(MobHose::commonSetup);
+        MinecraftForge.EVENT_BUS.addListener(MobHoseCommands::onRegisterCommands);
     }
 
     private static void commonSetup(FMLCommonSetupEvent event) {

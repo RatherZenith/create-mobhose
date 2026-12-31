@@ -47,9 +47,15 @@ public final class SeatRuleResolver {
         return null;
     }
 
-    /** Matches the vanilla easter egg: a name tag reading "Dinnerbone" flips the model. */
+    /**
+     * Matches the vanilla easter egg: a name tag reading "Dinnerbone" or "Grumm" flips the model.
+     * Both names are accepted regardless of case.
+     */
     public static boolean isDinnerbone(Entity entity) {
         Component name = entity.getName();
-        return name != null && name.getString().equalsIgnoreCase("dinnerbone");
+        if (name == null)
+            return false;
+        String plain = name.getString();
+        return plain.equalsIgnoreCase("dinnerbone") || plain.equalsIgnoreCase("grumm");
     }
 }

@@ -4,7 +4,7 @@ license="MIT"
 
 [[mods]]
 modId="mobhose"
-version="${file.jarVersion}"
+version="0.2.0"
 displayName="Mob Hose"
 authors="ZR4U"
 displayTest="IGNORE_ALL_VERSION"
@@ -29,3 +29,10 @@ displayTest="IGNORE_ALL_VERSION"
     versionRange="[6.0.8,)"
     ordering="NONE"
     side="BOTH"
+
+[[dependencies.mobhose]]
+    modId="jei"
+    mandatory=false
+    versionRange="[15.49.0.200,)"
+    ordering="AFTER"
+    side="CLIENT"

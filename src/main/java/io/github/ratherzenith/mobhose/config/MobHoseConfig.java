@@ -4,7 +4,10 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 
@@ -26,14 +29,14 @@ import org.slf4j.LoggerFactory;
  * enabled = true
  *
  * [rules.minecraft:cow]
- * fluid=forge:milk
+ * fluid=minecraft:milk
  * dinnerbone=true
  * </pre>
  *
  * Top level keys live before the first section. Every {@code [rules.<mob id>]} section is one
- * mapping from a mob id to a fluid plus the {@code dinnerbone} flag. Lines starting with {@code #}
- * are comments. The file is created with defaults when missing and hot-reloaded when it changes on
- * disk.
+ * mapping from a mob id to a fluid plus the {@code dinnerbone} flag. The file is created with
+ * defaults when missing and hot-reloaded when it changes on disk. The same file is rewritten by the
+ * {@code /mobhose} commands.
  */
 public final class MobHoseConfig {
 
@@ -41,20 +44,10 @@ public final class MobHoseConfig {
     public static final String FILE_NAME = "mobhose.tmol";
 
     private static final String DEFAULT_CONTENT = """
-            # mobhose.tmol - Mob Hose configuration (TMOL format, server side)
-            # Edit and save; the file is reloaded automatically about one second after it changes.
-
-            # Global switch: true enables the mod feature, false disables every rule.
             enabled = true
 
-            # Rule table. Each rule is a section [rules.<mob id>] where the mob id
-            # is formatted as "namespace:mob" (e.g. minecraft:cow).
-            #   fluid      = fluid id to extract infinitely, formatted as "namespace:fluid" (e.g. forge:milk)
-            #   dinnerbone = true  -> only applies when the mob is named "dinnerbone" (name tag / pet name)
-            #                false -> applies to the mob regardless of its name
-            # Default mapping:
             [rules.minecraft:cow]
-            fluid=forge:milk
+            fluid=minecraft:milk
             dinnerbone=true
             """;
 
@@ -63,17 +56,23 @@ public final class MobHoseConfig {
     /** One entry of the {@code rules} table. */
     public static final class Rule {
         private final ResourceLocation mob;
+        private final ResourceLocation fluidId;
         private final Fluid fluid;
         private final boolean dinnerbone;
 
-        private Rule(ResourceLocation mob, Fluid fluid, boolean dinnerbone) {
+        private Rule(ResourceLocation mob, ResourceLocation fluidId, Fluid fluid, boolean dinnerbone) {
             this.mob = mob;
+            this.fluidId = fluidId;
             this.fluid = fluid;
             this.dinnerbone = dinnerbone;
         }
 
         public ResourceLocation mob() {
             return mob;
+        }
+
+        public ResourceLocation fluidId() {
+            return fluidId;
         }
 
         public Fluid fluid() {
@@ -94,6 +93,11 @@ public final class MobHoseConfig {
 
     public static boolean isEnabled() {
         return snapshot.enabled();
+    }
+
+    /** All configured rules, in file order. */
+    public static List<Rule> rules() {
+        return new ArrayList<>(snapshot.rules().values());
     }
 
     @Nullable
@@ -126,7 +130,7 @@ public final class MobHoseConfig {
     }
 
     /** Cheap poll meant to be called from server ticks; reloads when the file changed on disk. */
-    public static void pollReload() {
+    public static synchronized void pollReload() {
         long now = System.currentTimeMillis();
         if (now - lastCheckMillis < 1000L)
             return;
@@ -147,13 +151,74 @@ public final class MobHoseConfig {
         }
     }
 
+    // ------------------------------------------------------------------------------------------
+    // Mutations (used by the /mobhose commands); always rewrite the file on disk.
+    // ------------------------------------------------------------------------------------------
+
+    /** Adds or replaces the rule for {@code mobId}. */
+    public static synchronized void addRule(ResourceLocation mobId, Fluid fluid, boolean dinnerbone) {
+        ResourceLocation fluidId = ForgeRegistries.FLUIDS.getKey(fluid);
+        if (fluidId == null)
+            return;
+        Map<ResourceLocation, Rule> rules = new LinkedHashMap<>(snapshot.rules());
+        rules.put(mobId, new Rule(mobId, fluidId, fluid, dinnerbone));
+        snapshot = new Snapshot(snapshot.enabled(), Collections.unmodifiableMap(rules));
+        save();
+    }
+
+    /**
+     * Removes the rule for {@code mobId}.
+     *
+     * @return true when a rule existed and was removed
+     */
+    public static synchronized boolean removeRule(ResourceLocation mobId) {
+        Map<ResourceLocation, Rule> rules = new LinkedHashMap<>(snapshot.rules());
+        if (rules.remove(mobId) == null)
+            return false;
+        snapshot = new Snapshot(snapshot.enabled(), Collections.unmodifiableMap(rules));
+        save();
+        return true;
+    }
+
+    /** Flips the global switch and persists it as the top level {@code enabled} key. */
+    public static synchronized void setEnabled(boolean enabled) {
+        snapshot = new Snapshot(enabled, snapshot.rules());
+        save();
+    }
+
+    private static void save() {
+        Path path = configPath();
+        try {
+            if (path.getParent() != null)
+                Files.createDirectories(path.getParent());
+            Files.writeString(path, serialize(snapshot), StandardCharsets.UTF_8);
+            lastModified = Files.getLastModifiedTime(path).toMillis();
+            lastSize = Files.size(path);
+            lastCheckMillis = System.currentTimeMillis();
+        } catch (IOException e) {
+            LOGGER.error("mobhose: failed to save config {}", path, e);
+        }
+    }
+
     public static Path configPath() {
         return FMLPaths.CONFIGDIR.get().resolve(FILE_NAME);
     }
 
     // ------------------------------------------------------------------------------------------
-    // TMOL parsing
+    // TMOL parsing / writing
     // ------------------------------------------------------------------------------------------
+
+    private static String serialize(Snapshot snapshot) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("enabled = ").append(snapshot.enabled()).append('\n');
+        for (Rule rule : snapshot.rules().values()) {
+            sb.append('\n');
+            sb.append("[rules.").append(rule.mob()).append("]\n");
+            sb.append("fluid=").append(rule.fluidId()).append('\n');
+            sb.append("dinnerbone=").append(rule.dinnerbone()).append('\n');
+        }
+        return sb.toString();
+    }
 
     private static Snapshot parse(String rawText) {
         String text = rawText;
@@ -237,7 +302,7 @@ public final class MobHoseConfig {
             if (rules.put(rule.mob(), rule) != null)
                 LOGGER.warn("mobhose.tmol: duplicate rule for {}, the later one wins", rule.mob());
         }
-        return new Snapshot(enabled, Map.copyOf(rules));
+        return new Snapshot(enabled, Collections.unmodifiableMap(rules));
     }
 
     private static String stripComment(String line) {
@@ -296,33 +361,12 @@ public final class MobHoseConfig {
                 LOGGER.warn("mobhose.tmol: invalid fluid id '{}' for [rules.{}], rule skipped", fluidId, rawMob);
                 return null;
             }
-            Fluid fluid = resolveFluid(fluidRl);
-            if (fluid == null) {
+            Fluid fluid = ForgeRegistries.FLUIDS.getValue(fluidRl);
+            if (fluid == null || fluid == Fluids.EMPTY) {
                 LOGGER.warn("mobhose.tmol: unknown fluid '{}' for [rules.{}], rule skipped", fluidId, rawMob);
                 return null;
             }
-            return new Rule(mobId, fluid, dinnerbone);
+            return new Rule(mobId, ForgeRegistries.FLUIDS.getKey(fluid), fluid, dinnerbone);
         }
-    }
-
-    /**
-     * Resolves a fluid id, tolerating the legacy {@code forge:} namespace used by the default config.
-     * Forge 1.20.1 registers its milk fluid as {@code minecraft:milk} (enabled by Create), so
-     * {@code forge:milk} is mapped to it when no {@code forge:milk} exists in the registry.
-     */
-    @Nullable
-    private static Fluid resolveFluid(ResourceLocation id) {
-        Fluid fluid = ForgeRegistries.FLUIDS.getValue(id);
-        if (fluid != null && fluid != Fluids.EMPTY)
-            return fluid;
-        if ("forge".equals(id.getNamespace())) {
-            ResourceLocation fallbackId = new ResourceLocation("minecraft", id.getPath());
-            Fluid fallback = ForgeRegistries.FLUIDS.getValue(fallbackId);
-            if (fallback != null && fallback != Fluids.EMPTY) {
-                LOGGER.info("mobhose.tmol: fluid '{}' is not registered, using '{}' instead", id, fallbackId);
-                return fallback;
-            }
-        }
-        return null;
     }
 }
