@@ -54,42 +54,35 @@ public final class MobHoseConfig {
     private record Snapshot(boolean enabled, Map<ResourceLocation, Rule> rules) {}
 
     /** One entry of the {@code rules} table. */
-    public static final class Rule {
-        private final ResourceLocation mob;
-        private final ResourceLocation fluidId;
-        private final Fluid fluid;
-        private final boolean dinnerbone;
-
-        private Rule(ResourceLocation mob, ResourceLocation fluidId, Fluid fluid, boolean dinnerbone) {
-            this.mob = mob;
-            this.fluidId = fluidId;
-            this.fluid = fluid;
-            this.dinnerbone = dinnerbone;
-        }
-
-        public ResourceLocation mob() {
-            return mob;
-        }
-
-        public ResourceLocation fluidId() {
-            return fluidId;
-        }
-
-        public Fluid fluid() {
-            return fluid;
-        }
-
-        public boolean dinnerbone() {
-            return dinnerbone;
-        }
-    }
+    public record Rule(ResourceLocation mob, ResourceLocation fluidId, Fluid fluid, boolean dinnerbone) {}
 
     private static volatile Snapshot snapshot = new Snapshot(true, Map.of());
+    @Nullable
+    private static volatile Runnable changeListener;
     private static long lastModified = Long.MIN_VALUE;
     private static long lastSize = Long.MIN_VALUE;
     private static long lastCheckMillis = 0L;
 
     private MobHoseConfig() {}
+
+    /**
+     * Registers a callback run on the server thread whenever the effective configuration changes
+     * (file hot reload, {@code /mobhose} commands). Used to push the new rules to connected clients.
+     */
+    public static void setChangeListener(@Nullable Runnable listener) {
+        changeListener = listener;
+    }
+
+    private static void notifyChanged() {
+        Runnable listener = changeListener;
+        if (listener == null)
+            return;
+        try {
+            listener.run();
+        } catch (Exception e) {
+            LOGGER.error("mobhose: configuration change listener failed", e);
+        }
+    }
 
     public static boolean isEnabled() {
         return snapshot.enabled();
@@ -119,10 +112,14 @@ public final class MobHoseConfig {
                 LOGGER.info("mobhose: created default config at {}", path);
             }
             String text = Files.readString(path, StandardCharsets.UTF_8);
-            snapshot = parse(text);
+            Snapshot previous = snapshot;
+            Snapshot next = parse(text);
+            snapshot = next;
             lastModified = Files.getLastModifiedTime(path).toMillis();
             lastSize = Files.size(path);
             lastCheckMillis = System.currentTimeMillis();
+            if (!next.equals(previous))
+                notifyChanged();
         } catch (Exception e) {
             lastCheckMillis = System.currentTimeMillis();
             LOGGER.error("mobhose: failed to load config {}", path, e);
@@ -162,8 +159,12 @@ public final class MobHoseConfig {
             return;
         Map<ResourceLocation, Rule> rules = new LinkedHashMap<>(snapshot.rules());
         rules.put(mobId, new Rule(mobId, fluidId, fluid, dinnerbone));
-        snapshot = new Snapshot(snapshot.enabled(), Collections.unmodifiableMap(rules));
+        Snapshot next = new Snapshot(snapshot.enabled(), Collections.unmodifiableMap(rules));
+        boolean changed = !next.equals(snapshot);
+        snapshot = next;
         save();
+        if (changed)
+            notifyChanged();
     }
 
     /**
@@ -177,13 +178,17 @@ public final class MobHoseConfig {
             return false;
         snapshot = new Snapshot(snapshot.enabled(), Collections.unmodifiableMap(rules));
         save();
+        notifyChanged();
         return true;
     }
 
     /** Flips the global switch and persists it as the top level {@code enabled} key. */
     public static synchronized void setEnabled(boolean enabled) {
+        boolean changed = snapshot.enabled() != enabled;
         snapshot = new Snapshot(enabled, snapshot.rules());
         save();
+        if (changed)
+            notifyChanged();
     }
 
     private static void save() {

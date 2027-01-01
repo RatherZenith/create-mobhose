@@ -4,7 +4,7 @@ license="MIT"
 
 [[mods]]
 modId="mobhose"
-version="0.2.2"
+version="0.2.3"
 displayName="Mobhose"
 authors="ZR4U"
 displayTest="IGNORE_ALL_VERSION"

@@ -5,6 +5,7 @@ import org.slf4j.LoggerFactory;
 
 import io.github.ratherzenith.mobhose.command.MobHoseCommands;
 import io.github.ratherzenith.mobhose.config.MobHoseConfig;
+import io.github.ratherzenith.mobhose.network.MobHoseNetwork;
 
 import net.minecraftforge.common.MinecraftForge;
 import net.minecraftforge.eventbus.api.IEventBus;
@@ -28,6 +29,9 @@ public class MobHose {
         IEventBus modBus = FMLJavaModLoadingContext.get().getModEventBus();
         modBus.addListener(MobHose::commonSetup);
         MinecraftForge.EVENT_BUS.addListener(MobHoseCommands::onRegisterCommands);
+        // Optional rule-sync channel (clients without the mod are accepted) and change broadcasts.
+        MobHoseNetwork.register();
+        MobHoseConfig.setChangeListener(MobHoseNetwork::broadcastRules);
     }
 
     private static void commonSetup(FMLCommonSetupEvent event) {
